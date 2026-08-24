@@ -58,6 +58,21 @@ def create_tables():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+
+    # Table untuk hasil forecast yang disync ke Inventory Dashboard
+    # (dibaca oleh app Inventory Dashboard, dan oleh ppic_forecast_bridge.py)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS forecast_results (
+            id SERIAL PRIMARY KEY,
+            product_sku VARCHAR(50) NOT NULL,
+            product_name VARCHAR(200) NOT NULL,
+            bulan_ke INTEGER NOT NULL,
+            prediksi_demand DOUBLE PRECISION NOT NULL,
+            model_mape DOUBLE PRECISION,
+            window_size INTEGER,
+            forecast_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     
     conn.commit()
     cur.close()
@@ -574,14 +589,24 @@ else:
                             data_max=data_max
                         )
                         
-from forecast_comparison import run_forecast_comparison
+                        from sarima_forecaster import run_sarima_comparison
+                        from prophet_forecaster import run_prophet_comparison
 
-run_forecast_comparison(
-    demand_data=st.session_state["demand_list"],
-    ann_forecast=st.session_state["ann_predictions"],
-    ann_mape=st.session_state["ann_mape"],
-    n_forecast=st.session_state["n_forecast"],
-)
+                        run_sarima_comparison(
+                            demand_data     = demand,
+                            ann_forecast    = hasil_forecast,
+                            ann_mape        = mape_test,
+                            n_forecast      = jumlah_bulan_forecast,
+                            seasonal_period = 12,   # ganti ke 4 (kuartalan) / 7 (mingguan) bila perlu
+                        )
+
+                        run_prophet_comparison(
+                            demand_data  = demand,
+                            ann_forecast = hasil_forecast,
+                            ann_mape     = mape_test,
+                            n_forecast   = jumlah_bulan_forecast,
+                            freq         = "MS",   # "MS"=bulanan, "D"=harian, "W"=mingguan
+                        )
                         
                         df_forecast = pd.DataFrame({
                             'Bulan': [f"+{i+1}" for i in range(jumlah_bulan_forecast)],

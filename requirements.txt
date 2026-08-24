@@ -4,5 +4,6 @@ numpy
 matplotlib
 psycopg2-binary
 sqlalchemy
-psycopg2-binary
 statsmodels>=0.14.0
+prophet>=1.1.5
+cmdstanpy>=1.2.0
