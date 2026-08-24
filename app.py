@@ -574,14 +574,14 @@ else:
                             data_max=data_max
                         )
                         
-                        from arima_forecaster import run_arima_comparison
+from forecast_comparison import run_forecast_comparison
 
-                        run_arima_comparison(
-                            demand_data  = demand,
-                            ann_forecast = hasil_forecast,
-                            ann_mape     = mape_test,
-                            n_forecast   = jumlah_bulan_forecast
-                        )
+run_forecast_comparison(
+    demand_data=st.session_state["demand_list"],
+    ann_forecast=st.session_state["ann_predictions"],
+    ann_mape=st.session_state["ann_mape"],
+    n_forecast=st.session_state["n_forecast"],
+)
                         
                         df_forecast = pd.DataFrame({
                             'Bulan': [f"+{i+1}" for i in range(jumlah_bulan_forecast)],
