@@ -28,6 +28,11 @@ def init_connection():
     try:
         # Ambil connection string dari Streamlit Secrets
         conn = psycopg2.connect(st.secrets["database"]["url"])
+        # Autocommit: tiap statement langsung commit sendiri.
+        # Penting untuk Supabase Transaction Pooler (PgBouncer) & mencegah
+        # koneksi yang di-cache "macet" (aborted transaction) kalau ada 1
+        # statement gagal di tengah jalan.
+        conn.autocommit = True
         return conn
     except Exception as e:
         st.error(f"❌ Database connection failed: {e}")
