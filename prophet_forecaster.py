@@ -55,6 +55,10 @@ def run_prophet_comparison(
     freq: str = "MS",
     yearly_seasonality="auto",
     weekly_seasonality="auto",
+    seasonality_mode: str = "additive",
+    changepoint_prior_scale: float = 0.05,
+    interval_width: float = 0.95,
+    country_holidays: str = None,
     holidays_df: pd.DataFrame = None,
 ):
     """
@@ -69,7 +73,18 @@ def run_prophet_comparison(
     freq         : str   — frekuensi data, format pandas offset alias
                             "MS" = awal bulan, "D" = harian, "W" = mingguan, "Q" = kuartalan
     yearly_seasonality / weekly_seasonality : "auto" | True | False
-    holidays_df  : DataFrame opsional kolom ['holiday','ds'] — event/promo/hari libur khusus
+    seasonality_mode : "additive" | "multiplicative"
+                            additive = efek musiman besarnya konstan;
+                            multiplicative = efek musiman proporsional terhadap besar demand
+                            (cocok kalau demand makin besar, fluktuasi musimannya juga makin besar).
+    changepoint_prior_scale : float
+                            Fleksibilitas trend. Semakin besar, model semakin sensitif
+                            mengikuti perubahan tren mendadak (risiko overfit kalau terlalu besar).
+    interval_width : float — lebar confidence interval, mis. 0.95 = 95%
+    country_holidays : str atau None
+                            Kode negara 2-huruf untuk mengaktifkan hari libur nasional
+                            otomatis, mis. "ID" untuk Indonesia. None = nonaktif.
+    holidays_df  : DataFrame opsional kolom ['holiday','ds'] — event/promo custom tambahan
 
     Cara integrasi
     --------------
@@ -81,6 +96,7 @@ def run_prophet_comparison(
             ann_mape     = st.session_state["ann_mape"],
             n_forecast   = st.session_state["n_forecast"],
             freq         = "MS",
+            country_holidays = "ID",
         )
     """
 
@@ -88,7 +104,7 @@ def run_prophet_comparison(
     st.markdown("## 🔁 Pembanding Otomatis: Prophet vs ANN")
     st.caption(
         "Prophet dijalankan otomatis dengan data yang sama. "
-        "Menangkap tren + musiman (dan hari libur/event bila diisi)."
+        "Menangkap tren + musiman (dan hari libur/event bila diaktifkan)."
     )
 
     # ── Validasi ──
@@ -102,7 +118,10 @@ def run_prophet_comparison(
     df_train = _build_prophet_df(demand_data, freq=freq)
 
     # ── Cache model agar tidak re-run setiap render ──
-    cache_key = f"prophet_model_{hash(str(demand_data))}_{freq}_{n_forecast}"
+    cache_key = (
+        f"prophet_model_{hash(str(demand_data))}_{freq}_{n_forecast}_"
+        f"{seasonality_mode}_{changepoint_prior_scale}_{interval_width}_{country_holidays}"
+    )
     if cache_key not in st.session_state:
         with st.spinner("🔍 Melatih model Prophet..."):
             try:
@@ -110,9 +129,18 @@ def run_prophet_comparison(
                     yearly_seasonality=yearly_seasonality,
                     weekly_seasonality=weekly_seasonality,
                     daily_seasonality=False,
+                    seasonality_mode=seasonality_mode,
+                    changepoint_prior_scale=changepoint_prior_scale,
                     holidays=holidays_df,
-                    interval_width=0.95,
+                    interval_width=interval_width,
                 )
+                if country_holidays:
+                    try:
+                        model.add_country_holidays(country_name=country_holidays)
+                    except Exception:
+                        st.caption(
+                            f"⚠️ Hari libur untuk negara '{country_holidays}' tidak tersedia, dilewati."
+                        )
                 model.fit(df_train)
 
                 future    = model.make_future_dataframe(periods=n_forecast, freq=freq)
@@ -144,10 +172,11 @@ def run_prophet_comparison(
     # TAMPILAN
     # ════════════════════════════════════════
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric("Arah Tren", trend_arah)
-    c2.metric("Musiman Tahunan", "Aktif ✅" if yearly_seasonality in (True, "auto") and n_hist >= 24 else "Nonaktif")
-    c3.metric("Musiman Mingguan", "Aktif ✅" if weekly_seasonality in (True, "auto") and freq in ("D",) else "Nonaktif")
+    c2.metric("Mode Musiman", seasonality_mode.capitalize())
+    c3.metric("Musiman Tahunan", "Aktif ✅" if yearly_seasonality in (True, "auto") and n_hist >= 24 else "Nonaktif")
+    c4.metric("Hari Libur", f"Aktif ({country_holidays}) ✅" if country_holidays else "Nonaktif")
 
     st.markdown("---")
 

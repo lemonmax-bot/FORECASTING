@@ -23,6 +23,7 @@ from itertools import product
 def _best_sarima_order(
     data: list,
     m: int = 12,
+    trend: str = None,
     max_p=2, max_d=1, max_q=2,
     max_P=1, max_D=1, max_Q=1,
 ) -> tuple:
@@ -30,6 +31,11 @@ def _best_sarima_order(
     Cari (p,d,q) dan (P,D,Q,m) terbaik berdasarkan AIC.
     Range dibatasi kecil karena kombinasi seasonal x non-seasonal
     tumbuh cepat — cukup untuk kebutuhan bulanan (m=12) / kuartalan (m=4).
+
+    trend : None | 'c' | 't' | 'ct'
+        Komponen trend deterministik tambahan di luar differencing (d,D):
+        None = tanpa trend eksplisit, 'c' = konstanta, 't' = linear,
+        'ct' = konstanta + linear.
     """
     best_aic    = np.inf
     best_order  = (1, 1, 1)
@@ -55,6 +61,7 @@ def _best_sarima_order(
                     data,
                     order=(p, d, q),
                     seasonal_order=(P, D, Q, m_eff),
+                    trend=trend,
                     enforce_stationarity=False,
                     enforce_invertibility=False,
                 ).fit(disp=False)
@@ -101,6 +108,8 @@ def run_sarima_comparison(
     ann_mape: float,
     n_forecast: int = 8,
     seasonal_period: int = 12,
+    trend: str = None,
+    ci_width: float = 0.95,
 ):
     """
     Tampilkan perbandingan SARIMA vs ANN di bawah hasil ANN.
@@ -113,6 +122,10 @@ def run_sarima_comparison(
     n_forecast      : int   — jumlah bulan ke depan (default 8)
     seasonal_period : int   — panjang siklus musiman, m
                               (12 = bulanan/tahunan, 4 = kuartalan, 7 = harian/mingguan)
+    trend           : None | 'c' | 't' | 'ct'
+                              Komponen trend deterministik: None=tanpa trend eksplisit,
+                              'c'=konstanta, 't'=linear, 'ct'=konstanta+linear.
+    ci_width        : float — lebar confidence interval, mis. 0.95 = 95%
 
     Cara integrasi
     --------------
@@ -124,6 +137,8 @@ def run_sarima_comparison(
             ann_mape        = st.session_state["ann_mape"],
             n_forecast      = st.session_state["n_forecast"],
             seasonal_period = 12,
+            trend           = None,
+            ci_width        = 0.95,
         )
     """
 
@@ -152,21 +167,22 @@ def run_sarima_comparison(
         )
 
     # ── Cache order agar tidak re-run setiap render ──
-    cache_key = f"sarima_order_{hash(str(data))}_{seasonal_period}"
+    cache_key = f"sarima_order_{hash(str(data))}_{seasonal_period}_{trend}"
     if cache_key not in st.session_state:
         with st.spinner("🔍 Mencari order SARIMA terbaik (p,d,q)(P,D,Q,m) via AIC..."):
-            order, sorder, aic = _best_sarima_order(data, m=seasonal_period)
+            order, sorder, aic = _best_sarima_order(data, m=seasonal_period, trend=trend)
         st.session_state[cache_key] = (order, sorder, aic)
     else:
         order, sorder, aic = st.session_state[cache_key]
 
     p, d, q = order
     P, D, Q, m = sorder
+    alpha = 1 - ci_width
 
     # ── Fit model ──
     try:
         model  = SARIMAX(
-            data, order=order, seasonal_order=sorder,
+            data, order=order, seasonal_order=sorder, trend=trend,
             enforce_stationarity=False, enforce_invertibility=False,
         )
         result = model.fit(disp=False)
@@ -185,7 +201,7 @@ def run_sarima_comparison(
     # ── Forecast ──
     fc_obj       = result.get_forecast(steps=n_forecast)
     sarima_fc    = list(fc_obj.predicted_mean)
-    conf         = fc_obj.conf_int()
+    conf         = fc_obj.conf_int(alpha=alpha)
     conf_arr     = np.asarray(conf)
     lower_ci     = list(conf_arr[:, 0])
     upper_ci     = list(conf_arr[:, 1])
@@ -198,11 +214,13 @@ def run_sarima_comparison(
     # ════════════════════════════════════════
 
     # ── Info model ──
-    c1, c2, c3, c4 = st.columns(4)
+    trend_label = {None: "Tanpa trend", "c": "Konstan", "t": "Linear", "ct": "Konstan+Linear"}.get(trend, str(trend))
+    c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Order SARIMA",    f"({p},{d},{q})({P},{D},{Q}){m}")
-    c2.metric("AIC Score",       f"{aic:.2f}")
-    c3.metric("Data Stasioner",  "Ya ✅" if stationary else f"Tidak → d={d}")
-    c4.metric("ADF p-value",     str(p_val))
+    c2.metric("Trend",           trend_label)
+    c3.metric("AIC Score",       f"{aic:.2f}")
+    c4.metric("Data Stasioner",  "Ya ✅" if stationary else f"Tidak → d={d}")
+    c5.metric("ADF p-value",     str(p_val))
 
     st.markdown("---")
 

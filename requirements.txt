@@ -7,3 +7,4 @@ sqlalchemy
 statsmodels>=0.14.0
 prophet>=1.1.5
 cmdstanpy>=1.2.0
+holidays>=0.47

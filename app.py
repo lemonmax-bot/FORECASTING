@@ -490,10 +490,59 @@ else:
             st.sidebar.caption("Tabel inventory belum tersedia.")
         
         with st.sidebar.expander("⚡ Advanced Settings"):
+            st.markdown("**🧠 ANN**")
             hidden1_size = st.selectbox("Hidden Layer 1:", [4, 6, 8], index=1)
             hidden2_size = st.selectbox("Hidden Layer 2:", [4, 6], index=0)
             learning_rate = st.selectbox("Learning Rate:", [0.01, 0.05], index=1)
             epochs = st.selectbox("Epochs:", [5000, 10000], index=1)
+
+            st.markdown("---")
+            st.markdown("**📉 SARIMA**")
+            sarima_seasonal_period = st.selectbox(
+                "Periode Musiman (m):", [12, 4, 7], index=0,
+                help="12=bulanan/tahunan, 4=kuartalan, 7=mingguan/harian"
+            )
+            sarima_trend_label = st.selectbox(
+                "Komponen Trend:",
+                ["Otomatis (tanpa trend eksplisit)", "Konstan (c)", "Linear (t)", "Konstan + Linear (ct)"],
+                index=0,
+                help="Trend deterministik tambahan di luar differencing (p,d,q)."
+            )
+            sarima_trend_map = {
+                "Otomatis (tanpa trend eksplisit)": None,
+                "Konstan (c)": "c",
+                "Linear (t)": "t",
+                "Konstan + Linear (ct)": "ct",
+            }
+            sarima_trend = sarima_trend_map[sarima_trend_label]
+            sarima_ci = st.slider("Confidence Interval SARIMA (%):", 80, 99, 95) / 100
+
+            st.markdown("---")
+            st.markdown("**🔮 Prophet**")
+            prophet_freq_label = st.selectbox(
+                "Frekuensi Data:", ["Bulanan (MS)", "Mingguan (W)", "Harian (D)", "Kuartalan (Q)"], index=0
+            )
+            prophet_freq_map = {
+                "Bulanan (MS)": "MS", "Mingguan (W)": "W", "Harian (D)": "D", "Kuartalan (Q)": "Q",
+            }
+            prophet_freq = prophet_freq_map[prophet_freq_label]
+            prophet_seasonality_mode = st.selectbox(
+                "Mode Musiman:", ["additive", "multiplicative"], index=0,
+                help="Additive: efek musiman besarnya konstan. Multiplicative: efek musiman "
+                     "proporsional terhadap besar demand (cocok kalau makin besar demand, "
+                     "makin besar juga fluktuasi musimannya)."
+            )
+            prophet_changepoint_scale = st.slider(
+                "Fleksibilitas Trend:", 0.01, 0.50, 0.05, step=0.01,
+                help="Semakin besar, model semakin sensitif mengikuti perubahan tren mendadak "
+                     "(risiko overfit kalau terlalu besar)."
+            )
+            prophet_ci = st.slider("Confidence Interval Prophet (%):", 80, 99, 95) / 100
+            prophet_use_holidays = st.checkbox(
+                "Aktifkan Hari Libur Nasional Indonesia", value=False,
+                help="Menambahkan efek hari libur nasional Indonesia (lebaran, natal, dll) ke model Prophet."
+            )
+            prophet_country_holidays = "ID" if prophet_use_holidays else None
         
         start_button = st.sidebar.button("🚀 Mulai Forecasting", type="primary", use_container_width=True)
         
@@ -602,15 +651,21 @@ else:
                             ann_forecast    = hasil_forecast,
                             ann_mape        = mape_test,
                             n_forecast      = jumlah_bulan_forecast,
-                            seasonal_period = 12,   # ganti ke 4 (kuartalan) / 7 (mingguan) bila perlu
+                            seasonal_period = sarima_seasonal_period,
+                            trend           = sarima_trend,
+                            ci_width        = sarima_ci,
                         )
 
                         run_prophet_comparison(
-                            demand_data  = demand,
-                            ann_forecast = hasil_forecast,
-                            ann_mape     = mape_test,
-                            n_forecast   = jumlah_bulan_forecast,
-                            freq         = "MS",   # "MS"=bulanan, "D"=harian, "W"=mingguan
+                            demand_data              = demand,
+                            ann_forecast              = hasil_forecast,
+                            ann_mape                  = mape_test,
+                            n_forecast                = jumlah_bulan_forecast,
+                            freq                      = prophet_freq,
+                            seasonality_mode          = prophet_seasonality_mode,
+                            changepoint_prior_scale   = prophet_changepoint_scale,
+                            interval_width            = prophet_ci,
+                            country_holidays          = prophet_country_holidays,
                         )
                         
                         df_forecast = pd.DataFrame({
