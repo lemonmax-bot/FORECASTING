@@ -110,6 +110,8 @@ def run_sarima_comparison(
     seasonal_period: int = 12,
     trend: str = None,
     ci_width: float = 0.95,
+    ref_label: str = "ANN",
+    show_scorecard: bool = True,
 ):
     """
     Tampilkan perbandingan SARIMA vs ANN di bawah hasil ANN.
@@ -274,7 +276,7 @@ def run_sarima_comparison(
                 x_fore, ann_forecast[:n_forecast],
                 color="#00c8a8", linewidth=2, linestyle="--",
                 marker="s", markersize=4,
-                label=f"ANN — MAPE {ann_mape:.2f}%", zorder=3
+                label=f"{ref_label}", zorder=3
             )
 
         # SARIMA forecast
@@ -282,7 +284,7 @@ def run_sarima_comparison(
             x_fore, sarima_fc,
             color="#e63950", linewidth=2, linestyle="--",
             marker="^", markersize=4,
-            label=f"SARIMA{order}{sorder} — MAPE {sarima_mape:.2f}%", zorder=3
+            label=f"SARIMA{order}{sorder} (MAPE in-sample {sarima_mape:.1f}%)", zorder=3
         )
 
         # Confidence interval
@@ -312,7 +314,7 @@ def run_sarima_comparison(
             labelcolor="#e2e2ee", fontsize=8
         )
         ax.set_title(
-            "ForecastIQ — ANN vs SARIMA",
+            f"{ref_label} vs SARIMA",
             color="#e2e2ee", fontsize=10, pad=10
         )
 
@@ -322,58 +324,59 @@ def run_sarima_comparison(
 
     st.markdown("---")
 
-    # ── Scorecard ──
-    st.markdown("#### 🏆 Scorecard Model")
+    if show_scorecard:
+        # ── Scorecard ──
+        st.markdown("#### 🏆 Scorecard Model")
 
-    winner = "SARIMA" if sarima_mape < ann_mape else "ANN"
-    diff   = abs(ann_mape - sarima_mape)
-    w_clr  = "#e63950" if winner == "SARIMA" else "#00c8a8"
+        winner = "SARIMA" if sarima_mape < ann_mape else "ANN"
+        diff   = abs(ann_mape - sarima_mape)
+        w_clr  = "#e63950" if winner == "SARIMA" else "#00c8a8"
 
-    ca, cv, cb = st.columns([2, 1, 2])
+        ca, cv, cb = st.columns([2, 1, 2])
 
-    with ca:
-        border = f"2px solid #00c8a8" if winner == "ANN" else "1px solid #2a2a3e"
-        crown  = "<div style='font-size:.72rem;color:#00c8a8;margin-top:.5rem'>👑 Lebih Akurat</div>" if winner == "ANN" else ""
+        with ca:
+            border = f"2px solid #00c8a8" if winner == "ANN" else "1px solid #2a2a3e"
+            crown  = "<div style='font-size:.72rem;color:#00c8a8;margin-top:.5rem'>👑 Lebih Akurat</div>" if winner == "ANN" else ""
+            st.markdown(f"""
+            <div style="border:{border};padding:1.25rem;text-align:center;background:#17171f;border-radius:4px;">
+              <div style="font-family:monospace;font-size:.62rem;color:#6a6a88;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.4rem">ANN</div>
+              <div style="font-family:monospace;font-size:2rem;font-weight:700;color:#00c8a8">{ann_mape:.2f}%</div>
+              <div style="font-size:.72rem;color:#9898b8;margin-top:.25rem">MAPE</div>
+              {crown}
+            </div>""", unsafe_allow_html=True)
+
+        with cv:
+            st.markdown("""
+            <div style="display:flex;align-items:center;justify-content:center;
+                        height:100%;padding-top:.8rem;
+                        font-family:monospace;font-size:1.1rem;color:#6a6a88">
+              VS
+            </div>""", unsafe_allow_html=True)
+
+        with cb:
+            border = f"2px solid #e63950" if winner == "SARIMA" else "1px solid #2a2a3e"
+            crown  = "<div style='font-size:.72rem;color:#e63950;margin-top:.5rem'>👑 Lebih Akurat</div>" if winner == "SARIMA" else ""
+            st.markdown(f"""
+            <div style="border:{border};padding:1.25rem;text-align:center;background:#17171f;border-radius:4px;">
+              <div style="font-family:monospace;font-size:.62rem;color:#6a6a88;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.4rem">SARIMA {order}{sorder}</div>
+              <div style="font-family:monospace;font-size:2rem;font-weight:700;color:#e63950">{sarima_mape:.2f}%</div>
+              <div style="font-size:.72rem;color:#9898b8;margin-top:.25rem">MAPE</div>
+              {crown}
+            </div>""", unsafe_allow_html=True)
+
+        # Kesimpulan
+        if winner == "SARIMA":
+            kesimpulan = "SARIMA bekerja lebih baik — pola data punya tren dan/atau musiman yang tertangkap baik oleh model statistik klasik."
+        else:
+            kesimpulan = "ANN menangkap pola non-linear lebih baik — data demand memiliki fluktuasi kompleks yang lebih cocok untuk neural network."
+
         st.markdown(f"""
-        <div style="border:{border};padding:1.25rem;text-align:center;background:#17171f;border-radius:4px;">
-          <div style="font-family:monospace;font-size:.62rem;color:#6a6a88;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.4rem">ANN</div>
-          <div style="font-family:monospace;font-size:2rem;font-weight:700;color:#00c8a8">{ann_mape:.2f}%</div>
-          <div style="font-size:.72rem;color:#9898b8;margin-top:.25rem">MAPE</div>
-          {crown}
+        <div style="margin-top:1rem;padding:.85rem 1rem;background:#17171f;
+                    border-left:3px solid {w_clr};font-size:.85rem;color:#9898b8;border-radius:0 4px 4px 0">
+          <strong style="color:#e2e2ee">Kesimpulan:</strong>
+          Model <strong style="color:{w_clr}">{winner}</strong> lebih akurat
+          dengan selisih MAPE <strong style="color:{w_clr}">{diff:.2f}%</strong>. {kesimpulan}
         </div>""", unsafe_allow_html=True)
-
-    with cv:
-        st.markdown("""
-        <div style="display:flex;align-items:center;justify-content:center;
-                    height:100%;padding-top:.8rem;
-                    font-family:monospace;font-size:1.1rem;color:#6a6a88">
-          VS
-        </div>""", unsafe_allow_html=True)
-
-    with cb:
-        border = f"2px solid #e63950" if winner == "SARIMA" else "1px solid #2a2a3e"
-        crown  = "<div style='font-size:.72rem;color:#e63950;margin-top:.5rem'>👑 Lebih Akurat</div>" if winner == "SARIMA" else ""
-        st.markdown(f"""
-        <div style="border:{border};padding:1.25rem;text-align:center;background:#17171f;border-radius:4px;">
-          <div style="font-family:monospace;font-size:.62rem;color:#6a6a88;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.4rem">SARIMA {order}{sorder}</div>
-          <div style="font-family:monospace;font-size:2rem;font-weight:700;color:#e63950">{sarima_mape:.2f}%</div>
-          <div style="font-size:.72rem;color:#9898b8;margin-top:.25rem">MAPE</div>
-          {crown}
-        </div>""", unsafe_allow_html=True)
-
-    # Kesimpulan
-    if winner == "SARIMA":
-        kesimpulan = "SARIMA bekerja lebih baik — pola data punya tren dan/atau musiman yang tertangkap baik oleh model statistik klasik."
-    else:
-        kesimpulan = "ANN menangkap pola non-linear lebih baik — data demand memiliki fluktuasi kompleks yang lebih cocok untuk neural network."
-
-    st.markdown(f"""
-    <div style="margin-top:1rem;padding:.85rem 1rem;background:#17171f;
-                border-left:3px solid {w_clr};font-size:.85rem;color:#9898b8;border-radius:0 4px 4px 0">
-      <strong style="color:#e2e2ee">Kesimpulan:</strong>
-      Model <strong style="color:{w_clr}">{winner}</strong> lebih akurat
-      dengan selisih MAPE <strong style="color:{w_clr}">{diff:.2f}%</strong>. {kesimpulan}
-    </div>""", unsafe_allow_html=True)
 
     # ── Detail statistik (collapsible) ──
     st.markdown("---")

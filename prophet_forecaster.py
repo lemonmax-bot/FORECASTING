@@ -60,6 +60,9 @@ def run_prophet_comparison(
     interval_width: float = 0.95,
     country_holidays: str = None,
     holidays_df: pd.DataFrame = None,
+    ref_label: str = "ANN",
+    show_scorecard: bool = True,
+    start_date: str = None,
 ):
     """
     Tampilkan perbandingan Prophet vs ANN di bawah hasil ANN.
@@ -115,12 +118,12 @@ def run_prophet_comparison(
         )
         return
 
-    df_train = _build_prophet_df(demand_data, freq=freq)
+    df_train = _build_prophet_df(demand_data, freq=freq, start_date=start_date)
 
     # ── Cache model agar tidak re-run setiap render ──
     cache_key = (
         f"prophet_model_{hash(str(demand_data))}_{freq}_{n_forecast}_"
-        f"{seasonality_mode}_{changepoint_prior_scale}_{interval_width}_{country_holidays}"
+        f"{seasonality_mode}_{changepoint_prior_scale}_{interval_width}_{country_holidays}_{start_date}"
     )
     if cache_key not in st.session_state:
         with st.spinner("🔍 Melatih model Prophet..."):
@@ -226,14 +229,14 @@ def run_prophet_comparison(
                 x_fore, ann_forecast[:n_forecast],
                 color="#00c8a8", linewidth=2, linestyle="--",
                 marker="s", markersize=4,
-                label=f"ANN — MAPE {ann_mape:.2f}%", zorder=3
+                label=f"{ref_label}", zorder=3
             )
 
         ax.plot(
             x_fore, prophet_fc,
             color="#9b6bff", linewidth=2, linestyle="--",
             marker="^", markersize=4,
-            label=f"Prophet — MAPE {prophet_mape:.2f}%", zorder=3
+            label=f"Prophet (MAPE in-sample {prophet_mape:.1f}%)", zorder=3
         )
 
         ax.fill_between(
@@ -261,7 +264,7 @@ def run_prophet_comparison(
             labelcolor="#e2e2ee", fontsize=8
         )
         ax.set_title(
-            "ForecastIQ — ANN vs Prophet",
+            f"{ref_label} vs Prophet",
             color="#e2e2ee", fontsize=10, pad=10
         )
 
@@ -271,57 +274,58 @@ def run_prophet_comparison(
 
     st.markdown("---")
 
-    # ── Scorecard ──
-    st.markdown("#### 🏆 Scorecard Model")
+    if show_scorecard:
+        # ── Scorecard ──
+        st.markdown("#### 🏆 Scorecard Model")
 
-    winner = "Prophet" if prophet_mape < ann_mape else "ANN"
-    diff   = abs(ann_mape - prophet_mape)
-    w_clr  = "#9b6bff" if winner == "Prophet" else "#00c8a8"
+        winner = "Prophet" if prophet_mape < ann_mape else "ANN"
+        diff   = abs(ann_mape - prophet_mape)
+        w_clr  = "#9b6bff" if winner == "Prophet" else "#00c8a8"
 
-    ca, cv, cb = st.columns([2, 1, 2])
+        ca, cv, cb = st.columns([2, 1, 2])
 
-    with ca:
-        border = "2px solid #00c8a8" if winner == "ANN" else "1px solid #2a2a3e"
-        crown  = "<div style='font-size:.72rem;color:#00c8a8;margin-top:.5rem'>👑 Lebih Akurat</div>" if winner == "ANN" else ""
+        with ca:
+            border = "2px solid #00c8a8" if winner == "ANN" else "1px solid #2a2a3e"
+            crown  = "<div style='font-size:.72rem;color:#00c8a8;margin-top:.5rem'>👑 Lebih Akurat</div>" if winner == "ANN" else ""
+            st.markdown(f"""
+            <div style="border:{border};padding:1.25rem;text-align:center;background:#17171f;border-radius:4px;">
+              <div style="font-family:monospace;font-size:.62rem;color:#6a6a88;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.4rem">ANN</div>
+              <div style="font-family:monospace;font-size:2rem;font-weight:700;color:#00c8a8">{ann_mape:.2f}%</div>
+              <div style="font-size:.72rem;color:#9898b8;margin-top:.25rem">MAPE</div>
+              {crown}
+            </div>""", unsafe_allow_html=True)
+
+        with cv:
+            st.markdown("""
+            <div style="display:flex;align-items:center;justify-content:center;
+                        height:100%;padding-top:.8rem;
+                        font-family:monospace;font-size:1.1rem;color:#6a6a88">
+              VS
+            </div>""", unsafe_allow_html=True)
+
+        with cb:
+            border = "2px solid #9b6bff" if winner == "Prophet" else "1px solid #2a2a3e"
+            crown  = "<div style='font-size:.72rem;color:#9b6bff;margin-top:.5rem'>👑 Lebih Akurat</div>" if winner == "Prophet" else ""
+            st.markdown(f"""
+            <div style="border:{border};padding:1.25rem;text-align:center;background:#17171f;border-radius:4px;">
+              <div style="font-family:monospace;font-size:.62rem;color:#6a6a88;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.4rem">Prophet</div>
+              <div style="font-family:monospace;font-size:2rem;font-weight:700;color:#9b6bff">{prophet_mape:.2f}%</div>
+              <div style="font-size:.72rem;color:#9898b8;margin-top:.25rem">MAPE</div>
+              {crown}
+            </div>""", unsafe_allow_html=True)
+
+        if winner == "Prophet":
+            kesimpulan = "Prophet bekerja lebih baik — data punya tren dan/atau musiman yang jelas, yang mana adalah kekuatan utama Prophet."
+        else:
+            kesimpulan = "ANN menangkap pola non-linear lebih baik — data demand memiliki fluktuasi kompleks di luar tren/musiman standar."
+
         st.markdown(f"""
-        <div style="border:{border};padding:1.25rem;text-align:center;background:#17171f;border-radius:4px;">
-          <div style="font-family:monospace;font-size:.62rem;color:#6a6a88;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.4rem">ANN</div>
-          <div style="font-family:monospace;font-size:2rem;font-weight:700;color:#00c8a8">{ann_mape:.2f}%</div>
-          <div style="font-size:.72rem;color:#9898b8;margin-top:.25rem">MAPE</div>
-          {crown}
+        <div style="margin-top:1rem;padding:.85rem 1rem;background:#17171f;
+                    border-left:3px solid {w_clr};font-size:.85rem;color:#9898b8;border-radius:0 4px 4px 0">
+          <strong style="color:#e2e2ee">Kesimpulan:</strong>
+          Model <strong style="color:{w_clr}">{winner}</strong> lebih akurat
+          dengan selisih MAPE <strong style="color:{w_clr}">{diff:.2f}%</strong>. {kesimpulan}
         </div>""", unsafe_allow_html=True)
-
-    with cv:
-        st.markdown("""
-        <div style="display:flex;align-items:center;justify-content:center;
-                    height:100%;padding-top:.8rem;
-                    font-family:monospace;font-size:1.1rem;color:#6a6a88">
-          VS
-        </div>""", unsafe_allow_html=True)
-
-    with cb:
-        border = "2px solid #9b6bff" if winner == "Prophet" else "1px solid #2a2a3e"
-        crown  = "<div style='font-size:.72rem;color:#9b6bff;margin-top:.5rem'>👑 Lebih Akurat</div>" if winner == "Prophet" else ""
-        st.markdown(f"""
-        <div style="border:{border};padding:1.25rem;text-align:center;background:#17171f;border-radius:4px;">
-          <div style="font-family:monospace;font-size:.62rem;color:#6a6a88;letter-spacing:.12em;text-transform:uppercase;margin-bottom:.4rem">Prophet</div>
-          <div style="font-family:monospace;font-size:2rem;font-weight:700;color:#9b6bff">{prophet_mape:.2f}%</div>
-          <div style="font-size:.72rem;color:#9898b8;margin-top:.25rem">MAPE</div>
-          {crown}
-        </div>""", unsafe_allow_html=True)
-
-    if winner == "Prophet":
-        kesimpulan = "Prophet bekerja lebih baik — data punya tren dan/atau musiman yang jelas, yang mana adalah kekuatan utama Prophet."
-    else:
-        kesimpulan = "ANN menangkap pola non-linear lebih baik — data demand memiliki fluktuasi kompleks di luar tren/musiman standar."
-
-    st.markdown(f"""
-    <div style="margin-top:1rem;padding:.85rem 1rem;background:#17171f;
-                border-left:3px solid {w_clr};font-size:.85rem;color:#9898b8;border-radius:0 4px 4px 0">
-      <strong style="color:#e2e2ee">Kesimpulan:</strong>
-      Model <strong style="color:{w_clr}">{winner}</strong> lebih akurat
-      dengan selisih MAPE <strong style="color:{w_clr}">{diff:.2f}%</strong>. {kesimpulan}
-    </div>""", unsafe_allow_html=True)
 
     # ── Komponen (trend, seasonality) ──
     st.markdown("---")

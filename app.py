@@ -8,6 +8,9 @@ from datetime import datetime
 import psycopg2
 from psycopg2.extras import Json
 import json
+from forecast_models import PRESETS, MODEL_FUNCS, BASELINES, ENSEMBLE_MEAN, ENSEMBLE_MEDIAN
+from forecast_eval import wape, validate_demand
+from model_comparison import run_model_comparison, AUTO_LABEL
 
 # ===========================
 # KONFIGURASI HALAMAN
@@ -337,10 +340,6 @@ class NeuralNetwork:
         self.hidden1_bias += np.sum(self.hidden1_delta, axis=0, keepdims=True) * self.learning_rate
         return np.mean(self.output_error ** 2)
 
-def mean_absolute_percentage_error(y_true, y_pred):
-    epsilon = 1e-8
-    return np.mean(np.abs((y_true - y_pred) / (y_true + epsilon))) * 100
-
 def forecast_future(model, last_known_input, steps, data_min, data_max):
     forecast_results_norm = []
     current_input = last_known_input
@@ -452,28 +451,54 @@ else:
                 value="3000, 0, 5000, 3500, 0, 6000, 3000, 0, 0, 2000, 8000, 3000",
                 height=100
             )
-            try:
-                demand = np.array([float(x.strip()) for x in demand_input.split(',')])
-            except:
-                st.sidebar.error("❌ Format data tidak valid!")
+            _tokens = [x.strip() for x in demand_input.replace("\n", ",").split(",") if x.strip() != ""]
+            demand = pd.to_numeric(pd.Series(_tokens, dtype="object"), errors="coerce").to_numpy(dtype=float)
         else:
             uploaded_file = st.sidebar.file_uploader("Upload file CSV", type=['csv'])
             if uploaded_file is not None:
                 try:
                     df = pd.read_csv(uploaded_file)
-                    if 'demand' in df.columns:
-                        demand = df['demand'].values
-                    else:
-                        demand = df.iloc[:, 0].values
-                    st.sidebar.success(f"✅ Data berhasil diupload ({len(demand)} data)")
-                except:
-                    st.sidebar.error("❌ Gagal membaca file CSV!")
+                    _col = 'demand' if 'demand' in df.columns else df.columns[0]
+                    demand = pd.to_numeric(df[_col], errors='coerce').to_numpy(dtype=float)
+                    st.sidebar.success(f"✅ Data berhasil diupload ({len(demand)} data, kolom '{_col}')")
+                except Exception as e:
+                    st.sidebar.error(f"❌ Gagal membaca file CSV: {e}")
         
         st.sidebar.markdown("---")
         st.sidebar.subheader("🎯 Parameter Model")
         
         window_size = st.sidebar.slider("Window Size (Smoothing):", 2, 10, 6)
         jumlah_bulan_forecast = st.sidebar.slider("Jumlah Bulan Forecast:", 1, 24, 12)
+
+        # ── Validasi input data ──────────────────────────────
+        if demand is not None:
+            _errs, _warns = validate_demand(demand, window_size)
+            for _e in _errs:
+                st.sidebar.error(f"❌ {_e}")
+            for _w in _warns:
+                st.sidebar.warning(f"⚠️ {_w}")
+            if _errs:
+                demand = None
+
+        # ── Jenis bisnis & pemilihan model ───────────────────
+        st.sidebar.markdown("---")
+        st.sidebar.subheader("🧭 Jenis Bisnis & Model")
+        business_type = st.sidebar.selectbox("Jenis bisnis:", list(PRESETS.keys()))
+        preset = PRESETS[business_type]
+        st.sidebar.caption(preset["catatan"])
+        selected_models = st.sidebar.multiselect(
+            "Model yang dibandingkan:",
+            [m for m in MODEL_FUNCS if m not in BASELINES],
+            default=preset["models"],
+            key=f"models_{business_type}",
+            help="Naive & Seasonal Naive selalu ikut sebagai pembanding. Ensemble dibuat otomatis."
+        )
+        if not selected_models:
+            st.sidebar.warning("Pilih minimal 1 model; saat ini hanya baseline yang dijalankan.")
+        final_model_choice = st.sidebar.selectbox(
+            "Model hasil akhir:",
+            [AUTO_LABEL] + selected_models + [ENSEMBLE_MEAN, ENSEMBLE_MEDIAN],
+        )
 
         # ── Link ke Inventory Dashboard ──────────────────────
         st.sidebar.markdown("---")
@@ -527,7 +552,8 @@ else:
             }
             prophet_freq = prophet_freq_map[prophet_freq_label]
             prophet_seasonality_mode = st.selectbox(
-                "Mode Musiman:", ["additive", "multiplicative"], index=0,
+                "Mode Musiman:", ["additive", "multiplicative"],
+                index=0 if preset["prophet_mode"] == "additive" else 1,
                 help="Additive: efek musiman besarnya konstan. Multiplicative: efek musiman "
                      "proporsional terhadap besar demand (cocok kalau makin besar demand, "
                      "makin besar juga fluktuasi musimannya)."
@@ -539,10 +565,38 @@ else:
             )
             prophet_ci = st.slider("Confidence Interval Prophet (%):", 80, 99, 95) / 100
             prophet_use_holidays = st.checkbox(
-                "Aktifkan Hari Libur Nasional Indonesia", value=False,
+                "Aktifkan Hari Libur Nasional Indonesia", value=preset["holidays"],
                 help="Menambahkan efek hari libur nasional Indonesia (lebaran, natal, dll) ke model Prophet."
             )
             prophet_country_holidays = "ID" if prophet_use_holidays else None
+
+            st.markdown("---")
+            st.markdown("**🧪 Validasi (Walk-Forward)**")
+            bt_h = st.slider(
+                "Horizon uji (langkah ke depan):", 1, 6, 3,
+                help="Samakan dengan lead time pengadaan. Contoh: lead time 2 bulan → 2-3."
+            )
+            bt_origins = st.slider(
+                "Jumlah titik uji:", 3, 12, 6,
+                help="Makin banyak makin stabil, tetapi makin lama dan memakai data latih lebih pendek."
+            )
+            _n_for_start = len(demand) if demand is not None else 12
+            _default_start = (pd.Timestamp.today().to_period("M").to_timestamp()
+                              - pd.DateOffset(months=_n_for_start)).date()
+            data_start = st.date_input(
+                "Bulan pertama data (untuk Prophet & hari libur):", value=_default_start,
+                help="Dipakai agar efek hari libur nasional jatuh pada bulan yang benar."
+            )
+
+        model_ctx = {
+            "m": sarima_seasonal_period, "window": window_size,
+            "freq": prophet_freq, "start_date": str(data_start),
+            "prophet_mode": prophet_seasonality_mode,
+            "prophet_changepoint": prophet_changepoint_scale,
+            "prophet_holidays": prophet_country_holidays,
+            "ann_hidden1": hidden1_size, "ann_hidden2": hidden2_size,
+            "ann_lr": learning_rate, "ann_epochs": min(int(epochs), 5000), "ann_seeds": 3,
+        }
         
         start_button = st.sidebar.button("🚀 Mulai Forecasting", type="primary", use_container_width=True)
         
@@ -581,6 +635,8 @@ else:
                     
                     demand_smooth = np.convolve(demand, np.ones(window_size)/window_size, mode='valid')
                     data_min, data_max = demand_smooth.min(), demand_smooth.max()
+                    if data_max == data_min:
+                        data_max = data_min + 1.0  # hindari pembagian nol
                     demand_norm = (demand_smooth - data_min) / (data_max - data_min)
                     
                     X = demand_norm[:-1].reshape(-1, 1)
@@ -591,7 +647,7 @@ else:
                     y_train, y_test = y[:split_idx], y[split_idx:]
                     
                     with tab2:
-                        st.subheader("🤖 Proses Training Model")
+                        st.subheader("🤖 Proses Training ANN Dasar (data ter-smoothing)")
                         progress_bar = st.progress(0)
                         status_text = st.empty()
                         
@@ -610,7 +666,9 @@ else:
                         
                         y_pred_test = nn.forward(X_test)
                         mse_test = np.mean((y_test - y_pred_test)**2)
-                        mape_test = mean_absolute_percentage_error(y_test, y_pred_test)
+                        # WAPE pada skala asli demand (aman untuk nilai 0)
+                        _scale = data_max - data_min
+                        mape_test = wape(y_test * _scale + data_min, y_pred_test * _scale + data_min)
                         
                         st.success("✅ Model berhasil ditraining!")
                         
@@ -618,7 +676,7 @@ else:
                         col1.metric("Architecture", f"1-{hidden1_size}-{hidden2_size}-1")
                         col2.metric("Learning Rate", learning_rate)
                         col3.metric("MSE (Test)", f"{mse_test:.6f}")
-                        col4.metric("MAPE (Test)", f"{mape_test:.2f}%")
+                        col4.metric("WAPE (Test)", f"{mape_test:.2f}%")
                         
                         st.subheader("📊 Evaluasi Model: Actual vs Predicted")
                         fig, ax = plt.subplots(figsize=(12, 5))
@@ -630,6 +688,7 @@ else:
                         ax.legend(fontsize=12)
                         ax.grid(True, alpha=0.3)
                         st.pyplot(fig)
+                        plt.close(fig)
                     
                     with tab3:
                         st.subheader("🔮 Hasil Forecasting")
@@ -646,31 +705,55 @@ else:
                         from sarima_forecaster import run_sarima_comparison
                         from prophet_forecaster import run_prophet_comparison
 
+                        try:
+                            cmp = run_model_comparison(
+                                demand        = demand,
+                                h_forecast    = jumlah_bulan_forecast,
+                                model_names   = selected_models,
+                                ctx           = model_ctx,
+                                h_bt          = bt_h,
+                                max_origins   = bt_origins,
+                                final_choice  = final_model_choice,
+                            )
+                            final_forecast   = np.asarray(cmp["final_forecast"], float)
+                            final_model_name = cmp["final_model"]
+                            final_wape       = float(cmp["final_wape"])
+                        except Exception as e:
+                            st.error(f"Perbandingan model gagal: {e}. Memakai ANN dasar sebagai cadangan.")
+                            final_forecast   = np.asarray(hasil_forecast, float)
+                            final_model_name = "ANN (dasar)"
+                            final_wape       = float(mape_test)
+
                         run_sarima_comparison(
                             demand_data     = demand,
-                            ann_forecast    = hasil_forecast,
-                            ann_mape        = mape_test,
+                            ann_forecast    = final_forecast,
+                            ann_mape        = final_wape,
                             n_forecast      = jumlah_bulan_forecast,
                             seasonal_period = sarima_seasonal_period,
                             trend           = sarima_trend,
                             ci_width        = sarima_ci,
+                            ref_label       = final_model_name,
+                            show_scorecard  = False,
                         )
 
                         run_prophet_comparison(
-                            demand_data              = demand,
-                            ann_forecast              = hasil_forecast,
-                            ann_mape                  = mape_test,
+                            demand_data               = demand,
+                            ann_forecast              = final_forecast,
+                            ann_mape                  = final_wape,
                             n_forecast                = jumlah_bulan_forecast,
                             freq                      = prophet_freq,
                             seasonality_mode          = prophet_seasonality_mode,
                             changepoint_prior_scale   = prophet_changepoint_scale,
                             interval_width            = prophet_ci,
                             country_holidays          = prophet_country_holidays,
+                            ref_label                 = final_model_name,
+                            show_scorecard            = False,
+                            start_date                = str(data_start),
                         )
                         
                         df_forecast = pd.DataFrame({
                             'Bulan': [f"+{i+1}" for i in range(jumlah_bulan_forecast)],
-                            'Prediksi Demand': [int(val) for val in hasil_forecast]
+                            'Prediksi Demand': [int(round(val)) for val in final_forecast]
                         })
                         
                         forecast_params = {
@@ -680,7 +763,9 @@ else:
                             'learning_rate': learning_rate,
                             'epochs': epochs,
                             'mse': float(mse_test),
-                            'mape': float(mape_test)
+                            'mape': float(final_wape),
+                            'metric_name': 'WAPE backtest',
+                            'best_model': final_model_name
                         }
                         
                         if save_forecast_to_db(st.session_state.current_user, df_forecast.to_dict(), forecast_params):
@@ -693,8 +778,8 @@ else:
                             ok = save_forecast_to_inventory(
                                 sku          = selected_sku,
                                 product_name = selected_name,
-                                predictions  = list(hasil_forecast),
-                                mape         = float(mape_test),
+                                predictions  = list(final_forecast),
+                                mape         = float(final_wape),
                                 window_size  = int(window_size),
                             )
                             if ok:
@@ -709,20 +794,19 @@ else:
                             st.dataframe(df_forecast, use_container_width=True, height=400)
                             
                             st.markdown("**📊 Statistik Forecast:**")
-                            st.metric("Rata-rata", f"{hasil_forecast.mean():.0f}")
-                            st.metric("Maksimum", f"{hasil_forecast.max():.0f}")
-                            st.metric("Minimum", f"{hasil_forecast.min():.0f}")
+                            st.metric("Rata-rata", f"{final_forecast.mean():.0f}")
+                            st.metric("Maksimum", f"{final_forecast.max():.0f}")
+                            st.metric("Minimum", f"{final_forecast.min():.0f}")
                         
                         with col2:
-                            demand_smooth_denorm = demand_norm * (data_max - data_min) + data_min
-                            
                             fig, ax = plt.subplots(figsize=(12, 6))
-                            ax.plot(range(len(demand_smooth_denorm)), demand_smooth_denorm, 
+                            ax.plot(range(len(demand)), demand,
                                    'o-', label='Data Historis', linewidth=2, markersize=6)
-                            ax.plot(range(len(demand_smooth_denorm), len(demand_smooth_denorm) + jumlah_bulan_forecast), 
-                                   hasil_forecast, 's--', label=f'Forecast {jumlah_bulan_forecast} Bulan', 
+                            ax.plot(range(len(demand), len(demand) + jumlah_bulan_forecast),
+                                   final_forecast, 's--',
+                                   label=f'Forecast {jumlah_bulan_forecast} Bulan ({final_model_name})',
                                    linewidth=2, markersize=6, color='red')
-                            ax.axvline(x=len(demand_smooth_denorm)-1, color='gray', linestyle=':', 
+                            ax.axvline(x=len(demand)-0.5, color='gray', linestyle=':',
                                       linewidth=2, alpha=0.7, label='Batas Historis')
                             ax.set_xlabel('Periode', fontsize=12)
                             ax.set_ylabel('Demand', fontsize=12)
@@ -730,6 +814,7 @@ else:
                             ax.legend(fontsize=11)
                             ax.grid(True, alpha=0.3)
                             st.pyplot(fig)
+                            plt.close(fig)
                     
                     with tab4:
                         st.subheader("📥 Download Hasil")
@@ -761,17 +846,20 @@ Parameter Model:
 - Epochs: {epochs}
 - Window Size: {window_size}
 
-Performa Model:
+Model Terpilih: {final_model_name}
+- WAPE (backtest walk-forward): {final_wape:.2f}%
+
+ANN Dasar (data ter-smoothing):
 - MSE (Test): {mse_test:.6f}
-- MAPE (Test): {mape_test:.2f}%
+- WAPE (Test): {mape_test:.2f}%
 
 Hasil Forecasting {jumlah_bulan_forecast} Bulan:
 {df_forecast.to_string()}
 
 Statistik Forecast:
-- Rata-rata: {hasil_forecast.mean():.0f}
-- Maksimum: {hasil_forecast.max():.0f}
-- Minimum: {hasil_forecast.min():.0f}
+- Rata-rata: {final_forecast.mean():.0f}
+- Maksimum: {final_forecast.max():.0f}
+- Minimum: {final_forecast.min():.0f}
 """
                             
                             st.download_button(
@@ -812,7 +900,9 @@ Statistik Forecast:
                         st.write(f"**Learning Rate:** {params['learning_rate']}")
                         st.write(f"**Epochs:** {params['epochs']}")
                         st.write(f"**MSE:** {params['mse']:.6f}")
-                        st.write(f"**MAPE:** {params['mape']:.2f}%")
+                        st.write(f"**{params.get('metric_name', 'MAPE')}:** {params['mape']:.2f}%")
+                        if params.get('best_model'):
+                            st.write(f"**Model:** {params['best_model']}")
                     
                     csv_buffer = io.StringIO()
                     df_hist.to_csv(csv_buffer, index=False)
